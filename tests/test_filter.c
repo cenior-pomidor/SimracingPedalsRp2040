@@ -4,6 +4,16 @@
 
 int main(void) {
     pedal_filter_t filter;
+    const uint16_t rates[] = {20, 45, 90, 175, 330, 600, 1000};
+    filter_init(&filter, FILTER_TYPE_BIQUAD, 2, 0);
+    for (unsigned i = 0; i < sizeof(rates)/sizeof(rates[0]); i++) {
+        filter_set_sample_rate(&filter, rates[i]);
+        for (int j = 0; j < 200; j++) {
+            assert(filter_update(&filter, 250000, 500000) == 250000);
+        }
+        filter_reset(&filter);
+        assert(filter.sample_rate == rates[i]);
+    }
     filter_init(&filter, FILTER_TYPE_BIQUAD, 1, 0);
     assert(filter_update(&filter, 250000, 500000) == 250000);
     const uint8_t sizes[] = {32, 2, 1, 16};

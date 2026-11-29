@@ -10,6 +10,9 @@
 extern "C" {
 #endif
 
+// Apply ADC rate and restart its sample timing. Implemented by main.
+bool pedal_set_sample_rate(uint8_t index);
+
 // Инициализация модуля протокола
 void protocol_init(void);
 

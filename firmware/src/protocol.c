@@ -54,7 +54,7 @@ static void parse_command(char *cmd, bool adc_ok, int32_t filtered_raw,
 
     // CMD:PING
     if (strcmp(cmd, "CMD:PING") == 0) {
-        cdc_send_string("RSP:PONG:SimPedal:v1.2\r\n");
+        cdc_send_string("RSP:PONG:SimPedal:v1.3\r\n");
     }
     else if (!adc_ok && (strcmp(cmd, "CMD:GET_RAW") == 0 || strcmp(cmd, "CMD:GET_FORCE") == 0 ||
                         strcmp(cmd, "CMD:CAL_MIN") == 0 || strcmp(cmd, "CMD:CAL_MAX") == 0)) {
@@ -75,7 +75,7 @@ static void parse_command(char *cmd, bool adc_ok, int32_t filtered_raw,
         snprintf(tx_buf, sizeof(tx_buf),
                  "RSP:CONFIG:{\"cal_min\":%ld,\"cal_max\":%ld,\"deadzone\":%u,"
                  "\"filter_size\":%u,\"filter_type\":%u,\"spike_filter\":%u,"
-                 "\"curve_type\":%u,\"inverted\":%u,\"sample_rate\":330,\"version\":%u,"
+                 "\"curve_type\":%u,\"inverted\":%u,\"sample_rate\":%u,\"sample_rate_control\":1,\"version\":%u,"
                  "\"curve_points\":[%u,%u,%u],\"adc_ok\":%u}\r\n",
                  (long)cfg->cal_min,
                  (long)cfg->cal_max,
@@ -85,7 +85,7 @@ static void parse_command(char *cmd, bool adc_ok, int32_t filtered_raw,
                  (unsigned int)cfg->spike_filter,
                  (unsigned int)cfg->curve_type,
                  (unsigned int)cfg->inverted,
-                 (unsigned int)cfg->version, cfg->curve_points[0], cfg->curve_points[1],
+                 pedal_sample_rates[cfg->sample_rate_index], (unsigned int)cfg->version, cfg->curve_points[0], cfg->curve_points[1],
                  cfg->curve_points[2], adc_ok ? 1u : 0u);
         cdc_send_string(tx_buf);
     }
@@ -172,6 +172,22 @@ static void parse_command(char *cmd, bool adc_ok, int32_t filtered_raw,
         snprintf(tx_buf, sizeof(tx_buf), "RSP:OK:INVERT:%u\r\n", cfg->inverted);
         cdc_send_string(tx_buf);
     }
+    else if (strncmp(cmd, "CMD:SET_SAMPLE_RATE:", 20) == 0) {
+        const char *arg = cmd + 20;
+        char *end;
+        unsigned long rate = strtoul(arg, &end, 10);
+        unsigned index = 0;
+        while (index < 7 && pedal_sample_rates[index] != rate) index++;
+        if (*arg < '0' || *arg > '9' || *end || index == 7) {
+            cdc_send_string("RSP:ERR:SAMPLE_RATE\r\n");
+        } else if (!pedal_set_sample_rate((uint8_t)index)) {
+            cdc_send_string("RSP:ERR:ADC_OFFLINE\r\n");
+        } else {
+            cfg->sample_rate_index = (uint8_t)index;
+            snprintf(tx_buf, sizeof(tx_buf), "RSP:OK:SAMPLE_RATE:%lu\r\n", rate);
+            cdc_send_string(tx_buf);
+        }
+    }
     // CMD:SAVE
     else if (strcmp(cmd, "CMD:SAVE") == 0) {
         if (config_save(cfg)) {
@@ -182,7 +198,10 @@ static void parse_command(char *cmd, bool adc_ok, int32_t filtered_raw,
     }
     // CMD:LOAD
     else if (strcmp(cmd, "CMD:LOAD") == 0) {
-        if (config_load(cfg)) {
+        pedal_config_t loaded;
+        if (config_load(&loaded) && (loaded.sample_rate_index == cfg->sample_rate_index ||
+                pedal_set_sample_rate(loaded.sample_rate_index))) {
+            *cfg = loaded;
             filter_configure(flt, cfg->filter_type, cfg->filter_size, cfg->spike_filter);
             cdc_send_string("RSP:OK:LOADED\r\n");
         } else {

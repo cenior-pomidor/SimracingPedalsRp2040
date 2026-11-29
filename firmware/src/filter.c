@@ -51,7 +51,8 @@ static void update_biquad_coeffs(pedal_filter_t *f) {
     // Логарифмическое изменение частоты среза от 80 Гц (size=2) до 4 Гц (size=32)
     double t = (double)(f->size - 2) / 30.0;
     double fc = 80.0 * pow(4.0 / 80.0, t);
-    double w0 = 2.0 * M_PI * fc / (double)ADC_SAMPLE_RATE_HZ;
+    fc = fmin(fc, 0.45 * f->sample_rate);
+    double w0 = 2.0 * M_PI * fc / f->sample_rate;
     double cos_w0 = cos(w0);
     double sin_w0 = sin(w0);
     double q = 0.7071067811865475; // 1 / sqrt(2) — характеристика Баттерворта
@@ -90,6 +91,7 @@ void filter_init(pedal_filter_t *f, uint8_t type, uint8_t size, uint8_t spike_fi
     if (size < 1) size = 1;
     if (size > FILTER_MAX_SIZE) size = FILTER_MAX_SIZE;
 
+    f->sample_rate = ADC_SAMPLE_RATE_HZ;
     f->type = type;
     f->size = size;
     f->spike_filter = spike_filter ? 1 : 0;
@@ -100,7 +102,20 @@ void filter_reset(pedal_filter_t *f) {
     uint8_t type = f->type;
     uint8_t size = f->size;
     uint8_t spike = f->spike_filter;
+    double rate = f->sample_rate;
     filter_init(f, type, size, spike);
+    filter_set_sample_rate(f, (uint16_t)rate);
+}
+
+void filter_set_sample_rate(pedal_filter_t *f, uint16_t rate) {
+    f->sample_rate = rate ? rate : ADC_SAMPLE_RATE_HZ;
+    recalculate_params(f);
+    if (f->initialized) {
+        f->bq_z1 = f->last_output * (1.0 - f->bq_b0);
+        f->bq_z2 = f->last_output * (f->bq_b2 - f->bq_a2);
+        f->oe_prev_x = f->last_output;
+        f->oe_dx = 0;
+    }
 }
 
 void filter_configure(pedal_filter_t *f, uint8_t type, uint8_t size, uint8_t spike_filter) {
@@ -152,8 +167,8 @@ void filter_set_size(pedal_filter_t *f, uint8_t size) {
 }
 
 // Расчет коэффициента сглаживания alpha для заданной частоты среза
-static inline double one_euro_alpha(double cutoff_hz) {
-    double r = 2.0 * M_PI * cutoff_hz / (double)ADC_SAMPLE_RATE_HZ;
+static inline double one_euro_alpha(const pedal_filter_t *f, double cutoff_hz) {
+    double r = 2.0 * M_PI * cutoff_hz / f->sample_rate;
     return r / (r + 1.0);
 }
 
@@ -262,15 +277,15 @@ int32_t filter_update(pedal_filter_t *f, int32_t raw_val, int32_t cal_span) {
             } else {
                 double span = (cal_span > 1000) ? (double)cal_span : 500000.0;
                 // Скорость в долях полного рабочего хода педали в секунду
-                double dx = ((x - f->oe_prev_x) * (double)ADC_SAMPLE_RATE_HZ) / span;
+                double dx = ((x - f->oe_prev_x) * f->sample_rate) / span;
                 f->oe_prev_x = x;
 
-                double a_d = one_euro_alpha(1.0); // Частота среза производной 1.0 Гц
+                double a_d = one_euro_alpha(f, 1.0); // Частота среза производной 1.0 Гц
                 f->oe_dx = a_d * dx + (1.0 - a_d) * f->oe_dx;
 
                 double cutoff = f->oe_fmin + f->oe_beta * fabs(f->oe_dx);
-                if (cutoff > 160.0) cutoff = 160.0;
-                double a = one_euro_alpha(cutoff);
+                cutoff = fmin(cutoff, fmin(160.0, 0.45 * f->sample_rate));
+                double a = one_euro_alpha(f, cutoff);
                 f->state_y = a * x + (1.0 - a) * f->state_y;
             }
             result = f->state_y;

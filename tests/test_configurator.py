@@ -6,10 +6,31 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "configurator"))
-from pedal_configurator import PedalSerial, map_force, noise_readout, read_config, write_settings
+from pedal_configurator import (SAMPLE_RATES, PedalSerial, PythonFilterMirror,
+                                calculate_filter_latency, map_force, noise_readout,
+                                read_config, write_settings)
 
 
 class ConfiguratorTests(unittest.TestCase):
+    def test_sample_rate_roundtrip_and_legacy(self):
+        link = PedalSerial()
+        link.demo_mode = True
+        for rate in SAMPLE_RATES:
+            cfg = read_config(link)
+            applied = write_settings(link, cfg, dict(cfg, sample_rate=rate), save=True)
+            self.assertEqual(applied["sample_rate"], rate)
+            self.assertEqual(link.send_command("CMD:SET_SAMPLE_RATE:123"), "RSP:ERR:SAMPLE_RATE")
+            link.send_command("CMD:LOAD")
+            self.assertEqual(read_config(link)["sample_rate"], rate)
+        slow = calculate_filter_latency(0, 8, False, 20)
+        fast = calculate_filter_latency(0, 8, False, 1000)
+        self.assertAlmostEqual(slow["filter_ms"], fast["filter_ms"] * 50)
+        mirror = PythonFilterMirror()
+        for rate in SAMPLE_RATES:
+            mirror.configure(3, 2, False, rate)
+            for _ in range(100):
+                self.assertAlmostEqual(mirror.update(250000), 250000, places=5)
+
     def test_malformed_config_is_reported(self):
         link = PedalSerial()
         for invalid in ([], dict(link._demo_cfg, filter_type="five"), dict(link._demo_cfg, adc_ok=2)):
