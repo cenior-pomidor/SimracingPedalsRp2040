@@ -60,6 +60,21 @@ bool ads1220_init(ads1220_t *dev) {
     return true;
 }
 
+// DR[2:0], normal mode, continuous conversion. Read back before acknowledging.
+bool ads1220_set_sample_rate(ads1220_t *dev, uint8_t index) {
+    if (index >= 7) return false;
+    uint8_t previous = dev->reg_shadow[1];
+    uint8_t value = (uint8_t)((index << 5) | 0x04);
+    ads1220_write_reg(dev, 1, value);
+    if (ads1220_read_reg(dev, 1) != value) {
+        ads1220_write_reg(dev, 1, previous);
+        ads1220_start(dev);
+        return false;
+    }
+    ads1220_start(dev);
+    return true;
+}
+
 // Сброс ADS1220
 void ads1220_reset(ads1220_t *dev) {
     uint8_t cmd = ADS1220_CMD_RESET;

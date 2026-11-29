@@ -34,6 +34,7 @@ typedef enum {
 // Комплексная структура фильтрации сигнала педали
 typedef struct {
     // Настройки
+    double sample_rate;
     uint8_t type;          // filter_type_t (0..5)
     uint8_t size;          // Сила фильтрации (1..32, где 1 = без фильтра)
     uint8_t spike_filter;  // 0 = выкл, 1 = пре-фильтр медиана x3 против импульсных выбросов
@@ -76,6 +77,7 @@ void filter_init(pedal_filter_t *f, uint8_t type, uint8_t size, uint8_t spike_fi
 
 // Сброс накопленного состояния фильтра
 void filter_reset(pedal_filter_t *f);
+void filter_set_sample_rate(pedal_filter_t *f, uint16_t rate);
 
 // Изменение параметров фильтра без резкого сброса выходного значения
 void filter_configure(pedal_filter_t *f, uint8_t type, uint8_t size, uint8_t spike_filter);

@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 #define CONFIG_MAGIC    0xBEEF1234
-#define CONFIG_VERSION  3
+#define CONFIG_VERSION  4
 
 // Структура конфигурации педали, сохраняемая во Flash память (ровно 32 байта)
 typedef struct __attribute__((packed)) {
@@ -24,9 +24,12 @@ typedef struct __attribute__((packed)) {
     uint8_t  filter_type;   // 0=SMA, 1=EMA, 2=Median, 3=Biquad, 4=Kalman, 5=OneEuro
     uint8_t  spike_filter;  // 0 = выкл, 1 = пре-фильтр анти-глитч (медиана x3)
     uint8_t  curve_points[3]; // Выход в % при 25, 50 и 75% хода после мёртвой зоны
-    uint8_t  reserved[2];   // Резерв для выравнивания
+    uint8_t  sample_rate_index; // 0..6: 20, 45, 90, 175, 330, 600, 1000 SPS
+    uint8_t  reserved[1];   // Резерв для выравнивания
     uint32_t crc32;         // Контрольная сумма CRC-32
 } pedal_config_t;
+
+extern const uint16_t pedal_sample_rates[7];
 
 // Загрузка конфигурации из Flash-памяти
 bool config_load(pedal_config_t *cfg);

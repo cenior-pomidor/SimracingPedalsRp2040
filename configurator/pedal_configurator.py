@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-SimPedal Configurator v1.2
+SimPedal Configurator v1.3
 Графический конфигуратор для тормозной педали SimPedal на базе RP2040 + ADS1220.
 
 Возможности:
@@ -9,7 +9,7 @@ SimPedal Configurator v1.2
 - Живой расчёт задержки (Latency, мс), времени установления и подавления шума
 - 6 алгоритмов фильтрации (1-Euro, Баттерворт, Калман, Медианный, EMA, SMA) + анти-выброс Медиана ×3
 - Пошаговая калибровка, настройка кривой отклика с живой точкой на графике и мёртвой зоны
-- Встроенный режим симуляции тензодатчика 330 SPS для демонстрации и проверки фильтров без железа
+- Встроенный режим симуляции тензодатчика с выбранной частотой для демонстрации и проверки фильтров без железа
 """
 
 from collections import deque
@@ -29,8 +29,9 @@ import serial.tools.list_ports
 # Константы и палитра интерфейса (Motorsport Telemetry Dark Theme)
 # =============================================================================
 
-APP_TITLE = "SimPedal Configurator v1.2"
+APP_TITLE = "SimPedal Configurator v1.3"
 MIN_WIDTH, MIN_HEIGHT = 990, 690
+SAMPLE_RATES = (20, 45, 90, 175, 330, 600, 1000)
 ADC_SAMPLE_RATE = 330.0
 ADC_PERIOD_MS = 1000.0 / ADC_SAMPLE_RATE
 USB_HID_LATENCY_MS = 1.0
@@ -115,14 +116,15 @@ FILTER_ID_TO_SPEC = {f["id"]: f for f in FILTER_SPECS}
 # Точная математика фильтров и расчёт задержки (синхронизировано с C-прошивкой)
 # =============================================================================
 
-def calculate_filter_latency(filter_type: int, size: int, spike_filter: bool) -> dict:
+def calculate_filter_latency(filter_type: int, size: int, spike_filter: bool, sample_rate=330) -> dict:
     """
-    Рассчитывает характеристики фильтра и задержку (в мс) при Fs = 330 Гц.
+    Рассчитывает характеристики фильтра и задержку (в мс) при выбранной частоте АЦП.
     Формулы полностью соответствуют реализации в firmware/src/filter.c.
     """
+    sample_period_ms = 1000.0 / sample_rate
     size = max(1, min(32, int(size)))
-    spike_ms = ADC_PERIOD_MS if spike_filter else 0.0
-    adc_base_ms = ADC_PERIOD_MS
+    spike_ms = sample_period_ms if spike_filter else 0.0
+    adc_base_ms = sample_period_ms
     usb_ms = USB_HID_LATENCY_MS
 
     if size <= 1:
@@ -131,26 +133,26 @@ def calculate_filter_latency(filter_type: int, size: int, spike_filter: bool) ->
         settle_95_ms = spike_ms
         param_text = "Основной фильтр отключён (Bypass)"
     elif filter_type == 0:  # SMA
-        main_ms = ((size - 1) / 2.0) * ADC_PERIOD_MS
+        main_ms = ((size - 1) / 2.0) * sample_period_ms
         dynamic_ms = main_ms
-        settle_95_ms = (size - 1) * ADC_PERIOD_MS + spike_ms
+        settle_95_ms = (size - 1) * sample_period_ms + spike_ms
         param_text = f"Окно усреднения: {size} сэмплов"
     elif filter_type == 1:  # EMA
         alpha = 2.0 / (size + 1.0)
-        main_ms = ((1.0 - alpha) / alpha) * ADC_PERIOD_MS
+        main_ms = ((1.0 - alpha) / alpha) * sample_period_ms
         dynamic_ms = main_ms
-        fc = -ADC_SAMPLE_RATE / (2.0 * math.pi) * math.log(1.0 - alpha)
-        settle_95_ms = (math.log(0.05) / math.log(1.0 - alpha)) * ADC_PERIOD_MS + spike_ms
+        fc = -sample_rate / (2.0 * math.pi) * math.log(1.0 - alpha)
+        settle_95_ms = (math.log(0.05) / math.log(1.0 - alpha)) * sample_period_ms + spike_ms
         param_text = f"α = {alpha:.3f} • Срез f_c ≈ {fc:.1f} Гц"
     elif filter_type == 2:  # Median
         win = min(15, 3 + 2 * ((size - 2) // 5))
-        main_ms = ((win - 1) / 2.0) * ADC_PERIOD_MS
+        main_ms = ((win - 1) / 2.0) * sample_period_ms
         dynamic_ms = main_ms
         settle_95_ms = main_ms + spike_ms
         param_text = f"Нечётное окно: {win} сэмплов"
     elif filter_type == 3:  # Butterworth 2nd order
         t = (size - 2) / 30.0
-        fc = 80.0 * ((4.0 / 80.0) ** t)
+        fc = min(80.0 * ((4.0 / 80.0) ** t), 0.45 * sample_rate)
         q = 0.7071067811865475
         main_ms = 1000.0 / (2.0 * math.pi * fc * q)
         dynamic_ms = main_ms
@@ -160,17 +162,17 @@ def calculate_filter_latency(filter_type: int, size: int, spike_filter: bool) ->
         q = 1.0
         r = 0.08 * (size ** 2.2)
         k_ss = (-q + math.sqrt(q * q + 4.0 * q * r)) / (2.0 * r)
-        main_ms = ((1.0 - k_ss) / k_ss) * ADC_PERIOD_MS
+        main_ms = ((1.0 - k_ss) / k_ss) * sample_period_ms
         dynamic_ms = main_ms
-        settle_95_ms = (math.log(0.05) / math.log(1.0 - k_ss)) * ADC_PERIOD_MS + spike_ms
+        settle_95_ms = (math.log(0.05) / math.log(1.0 - k_ss)) * sample_period_ms + spike_ms
         param_text = f"Усиление K_ss = {k_ss:.3f} (R = {r:.1f})"
     else:  # One-Euro (5)
         t = (size - 2) / 30.0
-        f_min = 25.0 * ((1.5 / 25.0) ** t)
+        f_min = min(25.0 * ((1.5 / 25.0) ** t), 160.0, 0.45 * sample_rate)
         main_ms = 1000.0 / (2.0 * math.pi * f_min)           # В покое (удержание)
-        dynamic_ms = 1000.0 / (2.0 * math.pi * 120.0)        # При резком нажатии (~1.3 мс)
+        dynamic_ms = 1000.0 / (2.0 * math.pi * min(120.0, 0.45 * sample_rate))
         settle_95_ms = dynamic_ms * 3.0 + spike_ms
-        param_text = f"f_min = {f_min:.1f} Гц (покой) → >120 Гц (удар)"
+        param_text = f"Срез в покое {f_min:.1f} Гц, при движении до {min(160.0, 0.45*sample_rate):.1f} Гц"
 
     filter_total_ms = main_ms + spike_ms
     filter_dynamic_ms = dynamic_ms + spike_ms
@@ -206,6 +208,7 @@ class PythonFilterMirror:
     """Точная копия фильтров прошивки на Python для встроенного демо-режима."""
 
     def __init__(self):
+        self.sample_rate = 330
         self.type = 5
         self.size = 8
         self.spike_filter = True
@@ -220,7 +223,12 @@ class PythonFilterMirror:
         self.oe_prev_x = 0.0
         self.oe_dx = 0.0
 
-    def configure(self, f_type: int, size: int, spike: bool):
+    def configure(self, f_type: int, size: int, spike: bool, sample_rate=330):
+        if sample_rate != self.sample_rate:
+            self.reseed_biquad = True
+            self.oe_prev_x = self.state_y
+            self.oe_dx = 0.0
+        self.sample_rate = sample_rate
         changed_buf = (f_type != self.type) or (size != self.size and f_type in (0, 2))
         if self.spike_filter != spike:
             self.spike_buf.clear()
@@ -269,8 +277,8 @@ class PythonFilterMirror:
             res = s[len(s) // 2]
         elif self.type == 3:  # Butterworth
             t = (self.size - 2) / 30.0
-            fc = 80.0 * ((4.0 / 80.0) ** t)
-            w0 = 2.0 * math.pi * fc / ADC_SAMPLE_RATE
+            fc = min(80.0 * ((4.0 / 80.0) ** t), 0.45 * self.sample_rate)
+            w0 = 2.0 * math.pi * fc / self.sample_rate
             cw, sw = math.cos(w0), math.sin(w0)
             alpha = sw / (2.0 * 0.7071067811865475)
             a0 = 1.0 + alpha
@@ -308,13 +316,13 @@ class PythonFilterMirror:
                 self.oe_dx = 0.0
             else:
                 span = cal_span if cal_span > 1000 else 500000.0
-                dx = ((x - self.oe_prev_x) * ADC_SAMPLE_RATE) / span
+                dx = ((x - self.oe_prev_x) * self.sample_rate) / span
                 self.oe_prev_x = x
-                rd = 2.0 * math.pi * 1.0 / ADC_SAMPLE_RATE
+                rd = 2.0 * math.pi * 1.0 / self.sample_rate
                 ad = rd / (rd + 1.0)
                 self.oe_dx = ad * dx + (1.0 - ad) * self.oe_dx
-                fc = min(160.0, f_min + 60.0 * abs(self.oe_dx))
-                r_fc = 2.0 * math.pi * fc / ADC_SAMPLE_RATE
+                fc = min(160.0, 0.45*self.sample_rate, f_min + 60.0 * abs(self.oe_dx))
+                r_fc = 2.0 * math.pi * fc / self.sample_rate
                 a = r_fc / (r_fc + 1.0)
                 self.state_y = a * x + (1.0 - a) * self.state_y
             res = self.state_y
@@ -406,7 +414,8 @@ class PedalSerial:
             "curve_type": 1,
             "inverted": 0,
             "sample_rate": 330,
-            "version": 3,
+            "sample_rate_control": 1,
+            "version": 4,
             "curve_points": LINEAR_POINTS,
             "adc_ok": 1,
         }
@@ -459,7 +468,7 @@ class PedalSerial:
         self._demo_filter.configure(
             self._demo_cfg["filter_type"],
             self._demo_cfg["filter_size"],
-            bool(self._demo_cfg["spike_filter"]),
+            bool(self._demo_cfg["spike_filter"]), self._demo_cfg["sample_rate"],
         )
         self._demo_t = 0.0
         self._read_thread = threading.Thread(target=self._demo_loop, daemon=True)
@@ -580,13 +589,20 @@ class PedalSerial:
     def _handle_demo_command(self, cmd: str) -> str:
         c = self._demo_cfg
         if cmd == "CMD:PING":
-            return "RSP:PONG:SimPedal:v1.2-DEMO"
+            return "RSP:PONG:SimPedal:v1.3-DEMO"
         if cmd == "CMD:GET_CONFIG":
             return "RSP:CONFIG:" + json.dumps(c)
         if cmd == "CMD:LOAD":
             c.update(self._demo_saved)
-            self._demo_filter.configure(c["filter_type"], c["filter_size"], bool(c["spike_filter"]))
+            self._demo_filter.configure(c["filter_type"], c["filter_size"], bool(c["spike_filter"]), c["sample_rate"])
             return "RSP:OK:LOADED"
+        if cmd.startswith("CMD:SET_SAMPLE_RATE:"):
+            arg = cmd.removeprefix("CMD:SET_SAMPLE_RATE:")
+            if not arg.isascii() or not arg.isdigit() or int(arg) not in SAMPLE_RATES:
+                return "RSP:ERR:SAMPLE_RATE"
+            c["sample_rate"] = int(arg)
+            self._demo_filter.configure(c["filter_type"], c["filter_size"], bool(c["spike_filter"]), c["sample_rate"])
+            return "RSP:OK:SAMPLE_RATE:" + arg
         if cmd == "CMD:SAVE":
             self._demo_saved = c.copy()
             return "RSP:OK:SAVED"
@@ -595,15 +611,15 @@ class PedalSerial:
             return f"RSP:OK:DEADZONE:{c['deadzone']}"
         if cmd.startswith("CMD:SET_FILTER:"):
             c["filter_size"] = max(1, min(32, int(cmd.split(":")[-1])))
-            self._demo_filter.configure(c["filter_type"], c["filter_size"], bool(c["spike_filter"]))
+            self._demo_filter.configure(c["filter_type"], c["filter_size"], bool(c["spike_filter"]), c["sample_rate"])
             return f"RSP:OK:FILTER:{c['filter_size']}"
         if cmd.startswith("CMD:SET_FILTER_TYPE:"):
             c["filter_type"] = max(0, min(5, int(cmd.split(":")[-1])))
-            self._demo_filter.configure(c["filter_type"], c["filter_size"], bool(c["spike_filter"]))
+            self._demo_filter.configure(c["filter_type"], c["filter_size"], bool(c["spike_filter"]), c["sample_rate"])
             return f"RSP:OK:FILTER_TYPE:{c['filter_type']}"
         if cmd.startswith("CMD:SET_SPIKE_FILTER:"):
             c["spike_filter"] = 1 if int(cmd.split(":")[-1]) else 0
-            self._demo_filter.configure(c["filter_type"], c["filter_size"], bool(c["spike_filter"]))
+            self._demo_filter.configure(c["filter_type"], c["filter_size"], bool(c["spike_filter"]), c["sample_rate"])
             return f"RSP:OK:SPIKE_FILTER:{c['spike_filter']}"
         if cmd.startswith("CMD:SET_CURVE:"):
             args = cmd.split(":")[-1]
@@ -635,9 +651,8 @@ class PedalSerial:
         return "RSP:OK"
 
     def _demo_loop(self):
-        """Генерирует сигнал 330 Гц с имитацией торможения + шума + импульсных помех."""
-        dt = 1.0 / ADC_SAMPLE_RATE
-        step = 0
+        """Генерирует сигнал с выбранной частотой и имитацией торможения + шума + импульсных помех."""
+        next_stream = time.monotonic()
         while self._running:
             t_cycle = self._demo_t % 6.0
             # Профиль нажатия: резкий удар в тормоз + плавный трейл-брейкинг + отпускание
@@ -667,16 +682,17 @@ class PedalSerial:
 
             with self._lock:
                 c = self._demo_cfg
+                dt = 1.0 / c["sample_rate"]
                 filt_val = round(self._demo_filter.update(raw_val, abs(c["cal_max"] - c["cal_min"])))
                 force_val = map_force(filt_val, c["cal_min"], c["cal_max"], c["deadzone"],
                                       c["curve_type"], c["inverted"], c["curve_points"])
 
-            # Отдаём телеметрию с частотой ~100 Гц (каждый 3-й сэмпл АЦП)
-            if self.streaming and (step % 3 == 0):
+            # Ограничиваем отрисовку телеметрии до 100 Гц.
+            if self.streaming and time.monotonic() >= next_stream:
+                next_stream = time.monotonic() + 0.01
                 self._data_queue.put((time.monotonic(), filt_val, force_val, round(raw_val)))
 
             self._demo_t += dt
-            step += 1
             time.sleep(dt)
 
 
@@ -695,6 +711,8 @@ def read_config(link):
             and all(cfg[k] in (0, 1) for k in ("inverted", "spike_filter", "adc_ok") if k in cfg)
             and 1 <= cfg["filter_size"] <= 32 and 0 <= cfg["deadzone"] <= 10000):
         raise ValueError("Параметры устройства выходят за рабочий диапазон")
+    if type(cfg.get("sample_rate", 330)) is not int or cfg.get("sample_rate", 330) not in SAMPLE_RATES:
+        raise ValueError("Некорректная частота АЦП")
     if "curve_points" in cfg:
         p = cfg["curve_points"]
         if (not isinstance(p, list) or len(p) != 3 or not all(type(v) is int for v in p)
@@ -714,10 +732,10 @@ def write_settings(link, current, draft, save):
     curve = draft["curve_type"]
     if curve == 3 and "curve_points" not in current:
         raise ValueError("Для редактирования точек нужна прошивка 1.2")
-    fields = (("deadzone", "DEADZONE"), ("filter_type", "FILTER_TYPE"),
+    fields = (("sample_rate", "SAMPLE_RATE"), ("deadzone", "DEADZONE"), ("filter_type", "FILTER_TYPE"),
               ("spike_filter", "SPIKE_FILTER"), ("filter_size", "FILTER"), ("inverted", "INVERT"))
     for key, command in fields:
-        if key in current and draft[key] != current[key]:
+        if key in draft and key in current and draft[key] != current[key]:
             value = f"{command}:{draft[key]}"
             expect(link, "SET_" + value, value)
     points_changed = "curve_points" in current and current["curve_points"] != draft["curve_points"]
@@ -757,6 +775,7 @@ class PedalConfiguratorApp:
         self.live = None
         self.drag_index = None
         self.points = LINEAR_POINTS
+        self.var_rate = tk.DoubleVar(value=4)
         self.var_port = tk.StringVar()
         self.var_curve = tk.StringVar(value=CURVE_NAMES[0])
         self.var_dz = tk.StringVar(value="1.00")
@@ -952,6 +971,16 @@ class PedalConfiguratorApp:
                         command=self._changed).pack(side="right")
 
     def _filter_tab(self, page):
+        row = tk.Frame(page, bg=C_BG_CARD)
+        row.pack(fill="x")
+        self._label(row, "Частота измерений АЦП", 11, bold=True).pack(side="left")
+        self.rate_label = self._label(row, "", 11, C_ACCENT, mono=True)
+        self.rate_label.pack(side="right")
+        self.rate_scale = ttk.Scale(page, from_=0, to=6, variable=self.var_rate,
+                                    command=lambda _: self._changed())
+        self.rate_scale.pack(fill="x", pady=(4, 2))
+        self.rate_help = self._label(page, "20 · 45 · 90 · 175 · 330 · 600 · 1000 Гц", 9, C_TEXT_MUTED)
+        self.rate_help.pack(anchor="w", pady=(0, 10))
         self._label(page, "Алгоритм", 11, bold=True).pack(anchor="w")
         self.filter_box = ttk.Combobox(page, values=[s["name"] for s in FILTER_SPECS],
                                        textvariable=self.var_filter, state="readonly")
@@ -1111,6 +1140,8 @@ class PedalConfiguratorApp:
         self.curves.configure(values=CURVE_NAMES if self.custom_supported else CURVE_NAMES[:3])
         for box in self.point_boxes:
             box.state(["!disabled" if self.custom_supported else "disabled"])
+        self.rate_scale.state(["!disabled" if enabled and self.config.get("sample_rate_control") else "disabled"])
+        self.rate_help.configure(text="20 · 45 · 90 · 175 · 330 · 600 · 1000 Гц" if not self.config or self.config.get("sample_rate_control") else "Для выбора частоты установите прошивку 1.3.")
         self.filter_box.configure(state="readonly" if not self.config or "filter_type" in self.config else "disabled")
         self.spike_box.state(["!disabled" if not self.config or "spike_filter" in self.config else "disabled"])
         self.curve_help.configure(text="Перетащите точку или задайте выход в процентах." if self.custom_supported
@@ -1129,10 +1160,13 @@ class PedalConfiguratorApp:
         self.btn_load.configure(text="Загрузить" if link.demo_mode else "Из Flash")
 
     def _draft(self):
-        return dict(deadzone=self.deadzone, filter_type=self.filter_box.current(),
+        draft = dict(deadzone=self.deadzone, filter_type=self.filter_box.current(),
                     filter_size=max(1, min(32, round(self.var_size.get()))),
                     spike_filter=int(self.var_spike.get()), inverted=int(self.var_invert.get()),
                     curve_type=self.curves.current(), curve_points=self.points)
+        if self.config.get("sample_rate_control"):
+            draft["sample_rate"] = SAMPLE_RATES[round(self.var_rate.get())]
+        return draft
 
     def _show_config(self, cfg):
         self.config = cfg
@@ -1144,6 +1178,7 @@ class PedalConfiguratorApp:
         self.var_dz.set(f"{self.deadzone / 100:.2f}")
         self.var_invert.set(bool(cfg["inverted"]))
         self.filter_box.current(cfg.get("filter_type", 0))
+        self.var_rate.set(SAMPLE_RATES.index(cfg.get("sample_rate", 330)))
         self.var_size.set(cfg["filter_size"])
         self.var_spike.set(bool(cfg.get("spike_filter", 0)))
         for key, label in self.cal_labels.items():
@@ -1167,8 +1202,9 @@ class PedalConfiguratorApp:
             return write_settings(link, actual, draft, save)
         def applied(cfg):
             self.config = cfg
-            if any(current.get(k) != cfg.get(k) for k in ("filter_type", "filter_size", "spike_filter")):
+            if any(current.get(k) != cfg.get(k) for k in ("filter_type", "filter_size", "spike_filter", "sample_rate")):
                 self.noise_window.clear()
+                self.history.clear()
             note = "Сохранено в деморежиме." if link.demo_mode else "Сохранено во Flash педали."
             self._note(note if save else "Настройки применены.", C_ACCENT)
         def resync(error):
@@ -1223,7 +1259,9 @@ class PedalConfiguratorApp:
         f = max(0, self.filter_box.current())
         self.size_label.configure(text=f"{size} / 32")
         self.filter_desc.configure(text=FILTER_SPECS[f]["desc"])
-        params = calculate_filter_latency(f, size, self.var_spike.get())
+        rate = SAMPLE_RATES[round(self.var_rate.get())]
+        self.rate_label.configure(text=f"{rate} Гц")
+        params = calculate_filter_latency(f, size, self.var_spike.get(), rate)
         delay = (f"{params['filter_dynamic_ms']:.1f}–{params['filter_ms']:.1f}"
                  if params["is_adaptive"] else f"{params['filter_ms']:.1f}")
         self.latency.configure(text=f"Задержка фильтра ≈ {delay} мс")

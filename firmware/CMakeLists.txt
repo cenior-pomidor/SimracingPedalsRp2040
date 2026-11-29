@@ -42,7 +42,7 @@ target_link_libraries(pedal_brake
 pico_enable_stdio_usb(pedal_brake 0)
 pico_enable_stdio_uart(pedal_brake 0)
 
-pico_set_program_version(pedal_brake "1.2")
+pico_set_program_version(pedal_brake "1.3")
 
 # Генерация выходных файлов (.uf2, .hex, .bin, .map)
 pico_add_extra_outputs(pedal_brake)

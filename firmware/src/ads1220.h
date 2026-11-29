@@ -51,6 +51,7 @@ typedef struct {
 
 // Инициализация периферии SPI и конфигурация ADS1220
 bool ads1220_init(ads1220_t *dev);
+bool ads1220_set_sample_rate(ads1220_t *dev, uint8_t index);
 
 // Аппаратный/программный сброс АЦП
 void ads1220_reset(ads1220_t *dev);

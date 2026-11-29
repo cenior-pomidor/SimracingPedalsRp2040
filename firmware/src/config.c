@@ -6,6 +6,7 @@
 #include <string.h>
 
 _Static_assert(sizeof(pedal_config_t) == 32, "Existing flash records are 32 bytes");
+const uint16_t pedal_sample_rates[7] = {20, 45, 90, 175, 330, 600, 1000};
 static const uint8_t linear_points[3] = {25, 50, 75};
 
 // Расположение сектора настроек во Flash-памяти (последний сектор 4КБ)
@@ -35,6 +36,7 @@ void config_set_defaults(pedal_config_t *cfg) {
     memset(cfg, 0, sizeof(pedal_config_t));
     cfg->magic = CONFIG_MAGIC;
     cfg->version = CONFIG_VERSION;
+    cfg->sample_rate_index = 4;
     cfg->cal_min = 0;
     cfg->cal_max = 500000;
     cfg->deadzone = 100;             // 1.00% мертвая зона
@@ -68,11 +70,13 @@ bool config_load(pedal_config_t *cfg) {
         loaded.spike_filter = 0;
     }
     if (loaded.version < 3) {
-        loaded.version = CONFIG_VERSION;
         memcpy(loaded.curve_points, linear_points, sizeof(linear_points));
         memset(loaded.reserved, 0, sizeof(loaded.reserved));
         if (loaded.curve_type > CURVE_DEGRESSIVE) loaded.curve_type = CURVE_LINEAR;
     }
+
+    if (loaded.version < 4 || loaded.sample_rate_index >= 7) loaded.sample_rate_index = 4;
+    loaded.version = CONFIG_VERSION;
 
     if (loaded.filter_size < 1 || loaded.filter_size > FILTER_MAX_SIZE) loaded.filter_size = 8;
     if (loaded.deadzone > 10000) loaded.deadzone = 100;

@@ -21,6 +21,18 @@ static uint16_t current_brake_force = 0;
 // Таймер для USB HID отчетов (1000 Гц = 1 мс)
 static uint32_t last_hid_send_us = 0;
 
+static bool adc_ok;
+static bool sample_valid;
+static uint32_t last_sample_us;
+
+bool pedal_set_sample_rate(uint8_t index) {
+    if (!adc_ok || !ads1220_set_sample_rate(&adc_dev, index)) return false;
+    sample_valid = false;
+    last_sample_us = time_us_32();
+    filter_set_sample_rate(&filter, pedal_sample_rates[index]);
+    return true;
+}
+
 int main(void) {
     // Инициализация платформы RP2040
     board_init();
@@ -40,9 +52,9 @@ int main(void) {
     protocol_init();
 
     // Инициализация АЦП ADS1220
-    bool adc_ok = ads1220_init(&adc_dev);
-    bool sample_valid = false;
-    uint32_t last_sample_us = time_us_32();
+    adc_ok = ads1220_init(&adc_dev);
+    if (adc_ok) adc_ok = pedal_set_sample_rate(config.sample_rate_index);
+    last_sample_us = time_us_32();
     uint32_t last_init_us = last_sample_us;
 
     last_hid_send_us = time_us_32();
@@ -60,6 +72,7 @@ int main(void) {
         if (!adc_ok && now_us - last_init_us >= 2000000) {
             adc_ok = ads1220_init(&adc_dev);
             last_sample_us = last_init_us = time_us_32();
+            if (adc_ok) adc_ok = pedal_set_sample_rate(config.sample_rate_index);
             if (adc_ok) filter_reset(&filter);
         }
         if (adc_ok && ads1220_data_ready(&adc_dev)) {
