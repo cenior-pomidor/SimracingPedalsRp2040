@@ -1,0 +1,25 @@
+name: Publish verified SimPedal 1.3.0 assets
+on:
+  push:
+    branches: [codex/publish-v1.3.0]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download verified build and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: cenior-pomidor/SimracingPedalsRp2040
+        run: |
+          set -euo pipefail
+          base=https://raw.githubusercontent.com/cenior-pomidor/SimracingPedalsRp2040/f4d914bb5ac08ff92622f69efc1d15b06ff9cc93
+          curl --fail --location "$base/configurator/dist/SimPedal_Configurator.exe" -o SimPedal_Configurator.exe
+          curl --fail --location "$base/firmware/dist/pedal_brake.uf2" -o pedal_brake.uf2
+          sha256sum --check <<'CHECKSUMS'
+          b7317b4b7751289a033b906bc465a5079f79b27fb1924625024de2bd142bed59  SimPedal_Configurator.exe
+          3ec08e9111083ad41a467d414421af7c946414812f0cc385291458726b814e7a  pedal_brake.uf2
+          CHECKSUMS
+          gh release upload v1.3.0 SimPedal_Configurator.exe pedal_brake.uf2 --clobber
+          gh release edit v1.3.0 --draft=false --latest
